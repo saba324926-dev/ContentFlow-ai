@@ -1,0 +1,457 @@
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// USER & AUTH
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  password      String?
+  role          UserRole  @default(USER)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  credits       Int       @default(10000) 
+  
+
+  accounts           Account[]
+  sessions           Session[]
+  workspaces         WorkspaceMember[]
+  ownedWorkspaces    Workspace[]       @relation("WorkspaceOwner")
+  contents           Content[]
+  creditTransactions CreditTransaction[]
+  apiKeys            ApiKey[]
+  templates Template[]
+  comments        Comment[]
+  commentReplies  CommentReply[]
+  contentVersions ContentVersion[]
+  folders       Folder[]
+  tags          Tag[]
+
+  @@map("users")
+}
+
+enum UserRole {
+  USER
+  ADMIN
+  SUPER_ADMIN
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+// BRAND VOICE
+model BrandVoice {
+  id          String            @id @default(cuid())
+  workspaceId String
+  name        String
+  status      BrandVoiceStatus  @default(ANALYZING)
+  analysis    Json?
+  samples     Json              @default("[]")
+  systemPrompt String?         @db.Text
+  isActive    Boolean           @default(false)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+  @@index([workspaceId, isActive])
+  @@map("brand_voices")
+}
+enum BrandVoiceStatus {
+  ANALYZING
+  COMPLETED
+  FAILED
+}
+// WORKSPACES
+model Workspace {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  image     String?
+  ownerId   String
+  plan      PlanType @default(FREE)
+  credits   Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+
+  stripeCustomerId       String?   @unique
+  stripeSubscriptionId   String?   @unique
+  stripePriceId          String?
+  stripeCurrentPeriodEnd DateTime?
+
+  owner    User              @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members  WorkspaceMember[]
+  contents Content[]
+  apiKeys  ApiKey[]
+  brandVoices BrandVoice[]
+  templates Template[]
+  folders       Folder[]
+  tags          Tag[] 
+  webhooks    Webhook[]
+
+  @@map("workspaces")
+}
+
+enum PlanType {
+  FREE
+  STARTER
+  PRO
+  ENTERPRISE
+}
+
+model WorkspaceMember {
+  id          String     @id @default(cuid())
+  workspaceId String
+  userId      String
+  role        MemberRole @default(MEMBER)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@map("workspace_members")
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+model Webhook {
+  id                String            @id @default(cuid())
+  workspaceId       String
+  url               String
+  events            String[]
+  secret            String
+  active            Boolean           @default(true)
+  lastTriggeredAt   DateTime?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  
+  workspace         Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  deliveries        WebhookDelivery[]
+  
+  @@index([workspaceId])
+  @@map("webhooks")
+}
+
+model WebhookDelivery {
+  id          String   @id @default(cuid())
+  webhookId   String
+  event       String
+  status      String   // success, failed, pending
+  statusCode  Int?
+  payload     Json
+  response    String?  @db.Text
+  createdAt   DateTime @default(now())
+  
+  webhook     Webhook  @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  
+  @@index([webhookId])
+  @@index([createdAt])
+  @@map("webhook_deliveries")
+}
+// CONTENT
+model Content {
+  id          String        @id @default(cuid())
+  workspaceId String
+  userId      String
+  type        ContentType
+  title       String
+  prompt      String        @db.Text
+  content     String        @db.Text
+  metadata    Json?
+  tokensUsed  Int           @default(0)
+  creditsUsed Int           @default(0)
+  status      ContentStatus @default(COMPLETED)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+   lockedBy      String?
+  lockedAt      DateTime?
+  isLocked      Boolean          @default(false)
+  lastEditedBy  String?
+  lastEditedAt  DateTime?
+  folderId      String?
+  isFavorite    Boolean          @default(false)
+  viewCount     Int              @default(0)
+  lastViewedAt  DateTime?
+  // Relations
+  comments      Comment[]
+  versions      ContentVersion[]   
+  folder        Folder?          @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  tags          ContentTag[]
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  
+  @@index([createdAt])
+  @@index([folderId])
+  @@index([workspaceId])
+  @@index([userId])
+  @@index([status])
+  @@index([type])
+  @@index([isFavorite])
+  @@map("contents")
+}
+
+enum ContentType {
+  BLOG_POST
+  SOCIAL_MEDIA
+  EMAIL
+  PRODUCT_DESCRIPTION
+  AD_COPY
+  VIDEO_SCRIPT
+  PRESS_RELEASE
+  SEO_CONTENT
+  CUSTOM
+}
+
+enum ContentStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+// CREDITS
+model CreditTransaction {
+  id          String          @id @default(cuid())
+  userId      String
+  workspaceId String?
+  amount      Int
+  type        TransactionType
+  description String
+  metadata    Json?
+  createdAt   DateTime        @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("credit_transactions")
+}
+
+enum TransactionType {
+  PURCHASE
+  USAGE
+  REFUND
+  BONUS
+  SUBSCRIPTION
+}
+
+// API KEYS
+model ApiKey {
+  id          String    @id @default(cuid())
+  name        String
+  key         String    @unique
+  userId      String
+  workspaceId String
+  lastUsedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  expiresAt   DateTime?
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([key])
+  @@map("api_keys")
+}
+
+// TEMPLATES
+model Template {
+  id          String      @id @default(cuid())
+  name        String
+  description String
+  type        ContentType
+  prompt      String      @db.Text
+  category    String
+  
+  // NEW: Add these fields
+  systemPrompt String?    @db.Text
+  variables    Json       @default("[]")  // Array of template variables
+  structure    Json?                      // Template structure/outline
+  
+  isPublic    Boolean     @default(true)
+  isCustom    Boolean     @default(false) // Distinguish custom templates
+  
+  createdBy   String?                     // User who created custom template
+  workspaceId String?                     // For workspace-specific templates
+  
+  usageCount  Int         @default(0)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  creator   User?      @relation(fields: [createdBy], references: [id], onDelete: SetNull)
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([type])
+  @@index([category])
+  @@index([workspaceId])
+  @@index([createdBy])
+  @@map("templates")
+}
+// NEW: Comment model
+model Comment {
+  id            String           @id @default(cuid())
+  contentId     String
+  userId        String
+  text          String           @db.Text
+  position      Json?            // { from: 0, to: 10 } - text selection position
+  isResolved    Boolean          @default(false)
+  resolvedAt    DateTime?
+  resolvedBy    String?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  
+  content       Content          @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  user          User             @relation(fields: [userId], references: [id])
+  replies       CommentReply[]
+  
+  @@index([contentId])
+  @@index([userId])
+  @@index([isResolved])
+}
+// NEW: Comment reply model
+model CommentReply {
+  id            String           @id @default(cuid())
+  commentId     String
+  userId        String
+  text          String           @db.Text
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  
+  comment       Comment          @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user          User             @relation(fields: [userId], references: [id])
+  
+  @@index([commentId])
+  @@index([userId])
+}
+
+// NEW: Content version model (for version history)
+model ContentVersion {
+  id            String           @id @default(cuid())
+  contentId     String
+  version       Int
+  title         String?
+  content       String           @db.Text
+  changedBy     String
+  changeType    String           // "edit", "restore", "suggestion_accepted", "manual_save"
+  changeSummary String?          // Brief description of what changed
+  createdAt     DateTime         @default(now())
+  
+  contentRef    Content          @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  user          User             @relation(fields: [changedBy], references: [id])
+  
+  @@unique([contentId, version])
+  @@index([contentId])
+  @@index([changedBy])
+  
+}
+// NEW: Folder model
+model Folder {
+  id            String           @id @default(cuid())
+  name          String
+  description   String?
+  color         String?          // Hex color for folder
+  icon          String?          // Emoji or icon name
+  parentId      String?
+  workspaceId   String
+  createdBy     String
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  
+  // Relations
+  workspace     Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user          User             @relation(fields: [createdBy], references: [id])
+  parent        Folder?          @relation("FolderHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children      Folder[]         @relation("FolderHierarchy")
+  contents      Content[]
+  
+  @@unique([workspaceId, name, parentId])
+  @@index([workspaceId])
+  @@index([parentId])
+  @@index([createdBy])
+}
+
+// NEW: Tag model
+model Tag {
+  id            String           @id @default(cuid())
+  name          String
+  color         String?          // Hex color for tag
+  workspaceId   String
+  createdBy     String
+  createdAt     DateTime         @default(now())
+  
+  // Relations
+  workspace     Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user          User             @relation(fields: [createdBy], references: [id])
+  contentTags   ContentTag[]
+  
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+}
+// NEW: ContentTag junction table (many-to-many)
+model ContentTag {
+  id            String           @id @default(cuid())
+  contentId     String
+  tagId         String
+  createdAt     DateTime         @default(now())
+  
+  content       Content          @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  tag           Tag              @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  
+  @@unique([contentId, tagId])
+  @@index([contentId])
+  @@index([tagId])
+}
